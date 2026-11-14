@@ -2,21 +2,18 @@ import { embedText } from "@/utils/embedding";
 import { getSupabaseServer } from "@/utils/supabaseServer";
 import pdf from "pdf-parse";
 import { NextRequest } from "next/server";
+import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 
 type PDFParseResult = {
   text: string;
 };
 
-function splitText(text: string, chunkSize = 50) {
-  const words = text.split(" ");
-  const chunks = [];
+const splitter = new RecursiveCharacterTextSplitter({
+  chunkSize: 1000,      
+  chunkOverlap: 200,    
+  separators: ["\n\n", "\n", ". ", " ", ""],
+});
 
-  for (let i = 0; i < words.length; i += chunkSize) {
-    chunks.push(words.slice(i, i + chunkSize).join(" "));
-  }
-
-  return chunks;
-}
 
 export async function POST(req: NextRequest) {
   const supabase =await getSupabaseServer();
@@ -60,7 +57,7 @@ export async function POST(req: NextRequest) {
   const data: PDFParseResult = await pdf(buffer);
   const text = data.text;
 
-  const chunks = splitText(text);
+  const chunks = await splitter.splitText(text);
 
   for (const chunk of chunks) {
     const vector = await embedText(chunk);

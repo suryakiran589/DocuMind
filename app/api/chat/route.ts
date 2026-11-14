@@ -72,7 +72,6 @@ export async function POST(req: NextRequest) {
   const context = data
     .map((d) => d.content)
     .join("\n\n")
-    .slice(0, 3000);
 
   const completion = await groq.chat.completions.create({
     model: "llama-3.3-70b-versatile",

@@ -5,21 +5,63 @@ import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport, type UIMessage } from "ai";
 
 type Message = { role: string; content: string };
+type IngestionStatus = "queued" | "processing" | "ready" | "failed";
 
 export default function ChatWindow({
   chatId,
   fileName,
+  initialStatus = "ready",
+  initialError = null,
   initialMessages,
 }: {
   chatId: string;
   fileName: string;
+  initialStatus?: IngestionStatus;
+  initialError?: string | null;
   initialMessages: Message[];
 }) {
   const [question, setQuestion] = useState("");
+  const [ingestionStatus, setIngestionStatus] =
+    useState<IngestionStatus>(initialStatus);
+  const [ingestionError, setIngestionError] = useState<string | null>(
+    initialError
+  );
   const bottomRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    setIngestionStatus(initialStatus);
+    setIngestionError(initialError);
+  }, [chatId, initialStatus, initialError]);
 
-  // Convert your existing Supabase { role, content } messages into UIMessage[]
+  useEffect(() => {
+    if (ingestionStatus === "ready" || ingestionStatus === "failed") return;
+
+    let cancelled = false;
+
+    const pollStatus = async () => {
+      try {
+        const res = await fetch(`/api/chat/${chatId}/status`, {
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (cancelled) return;
+        setIngestionStatus(data.status);
+        setIngestionError(data.error_message ?? null);
+      } catch {
+        // Ignore transient network errors; next poll will retry
+      }
+    };
+
+    pollStatus();
+    const interval = setInterval(pollStatus, 2000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [chatId, ingestionStatus]);
+
   const formattedInitialMessages = useMemo<UIMessage[]>(
     () =>
       initialMessages.map((msg, i) => ({
@@ -37,10 +79,13 @@ export default function ChatWindow({
       api: "/api/chat",
       body: { chatId },
     }),
-    },
-  );
+  });
 
   const loading = status === "submitted" || status === "streaming";
+  const isIndexing =
+    ingestionStatus === "queued" || ingestionStatus === "processing";
+  const isFailed = ingestionStatus === "failed";
+  const inputDisabled = isIndexing || isFailed;
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -48,7 +93,7 @@ export default function ChatWindow({
 
   const handleSend = () => {
     const trimmed = question.trim();
-    if (!trimmed || loading) return;
+    if (!trimmed || loading || inputDisabled) return;
 
     sendMessage({ text: trimmed });
     setQuestion("");
@@ -81,11 +126,35 @@ export default function ChatWindow({
         </span>
       </div>
 
+      {/* Ingestion status banner */}
+      {isIndexing && (
+        <div className="px-4 md:px-6 py-2.5 bg-amber-50 border-b border-amber-100 text-xs text-amber-800 flex items-center gap-2">
+          <span className="h-3.5 w-3.5 rounded-full border-2 border-amber-300 border-t-amber-800 animate-spin flex-shrink-0" />
+          <span>
+            {ingestionStatus === "queued"
+              ? `Queued "${fileName}" for background processing...`
+              : `Indexing "${fileName}" (parsing & embeddings)...`}
+          </span>
+        </div>
+      )}
+
+      {isFailed && (
+        <div className="px-4 md:px-6 py-2.5 bg-red-50 border-b border-red-100 text-xs text-red-700">
+          Ingestion failed: {ingestionError || "Could not process this PDF."}
+        </div>
+      )}
+
       {/* Messages */}
       <div className="flex-1 overflow-y-auto px-4 md:px-6 py-6 flex flex-col gap-4">
         {messages.length === 0 && (
           <div className="flex flex-col items-center justify-center h-full gap-2 text-center">
-            <p className="text-gray-400 text-sm">Ask anything about this PDF</p>
+            <p className="text-gray-400 text-sm">
+              {isIndexing
+                ? "Indexing your PDF in the background..."
+                : isFailed
+                  ? "This PDF could not be indexed."
+                  : "Ask anything about this PDF"}
+            </p>
           </div>
         )}
 
@@ -115,13 +184,21 @@ export default function ChatWindow({
         <div className="flex gap-2 items-center bg-gray-50 border border-gray-200 rounded-xl px-3 md:px-4 py-2">
           <input
             value={question}
+            disabled={inputDisabled || loading}
             onChange={(e) => setQuestion(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && handleSend()}
-            placeholder="Ask a question..."
-            className="flex-1 bg-transparent text-sm text-gray-800 outline-none py-1"
+            placeholder={
+              isIndexing
+                ? "Waiting for PDF indexing to finish..."
+                : isFailed
+                  ? "Upload a new PDF to chat"
+                  : "Ask a question..."
+            }
+            className="flex-1 bg-transparent text-sm text-gray-800 outline-none py-1 disabled:cursor-not-allowed disabled:text-gray-400"
           />
           {loading ? (
             <button
+              type="button"
               onClick={stop}
               title="Stop generating"
               className="px-2.5 py-1.5 rounded-lg bg-gray-200 text-gray-700 text-xs font-medium"
@@ -129,9 +206,11 @@ export default function ChatWindow({
               Stop
             </button>
           ) : (
-            <button 
+            <button
+              type="button"
+              disabled={inputDisabled || !question.trim()}
               onClick={handleSend}
-              className="p-1.5 cursor-pointer rounded-lg bg-black text-white"
+              className="p-1.5 cursor-pointer rounded-lg bg-black text-white disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
                 <path

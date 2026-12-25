@@ -1,23 +1,11 @@
-import { embedText } from "@/utils/embedding";
 import { getSupabaseServer } from "@/utils/supabaseServer";
-import pdf from "pdf-parse";
 import { NextRequest } from "next/server";
-import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
+import { Client } from "@upstash/qstash";
 
-type PDFParseResult = {
-  text: string;
-};
-
-const splitter = new RecursiveCharacterTextSplitter({
-  chunkSize: 1000,      
-  chunkOverlap: 200,    
-  separators: ["\n\n", "\n", ". ", " ", ""],
-});
-
+const qstash = new Client({ token: process.env.QSTASH_TOKEN! });
 
 export async function POST(req: NextRequest) {
-  const supabase =await getSupabaseServer();
-
+  const supabase = await getSupabaseServer();
   const {
     data: { user },
   } = await supabase.auth.getUser();
@@ -33,14 +21,18 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: "No file uploaded" }, { status: 400 });
   }
 
-  const fileName = file.name;
-
+  const isPdf =
+    file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+  if (!isPdf) {
+    return Response.json({ error: "Only PDF files are supported" }, { status: 400 });
+  }
 
   const { data: chatData, error: chatError } = await supabase
     .from("chats")
     .insert({
-      file_name: fileName,
-      user_id: user.id, 
+      file_name: file.name,
+      user_id: user.id,
+      status: "queued",
     })
     .select()
     .single();
@@ -50,29 +42,46 @@ export async function POST(req: NextRequest) {
   }
 
   const chatId = chatData.id;
+  const storagePath = `${user.id}/${chatId}.pdf`;
 
-  const arrayBuffer = await file.arrayBuffer();
-  const buffer = Buffer.from(arrayBuffer);
-
-  const data: PDFParseResult = await pdf(buffer);
-  const text = data.text;
-
-  const chunks = await splitter.splitText(text);
-
-  for (const chunk of chunks) {
-    const vector = await embedText(chunk);
-
-    await supabase.from("documents").insert({
-      content: chunk,
-      embedding: vector,
-      file_name: fileName,
-      chat_id: chatId,
-      user_id: user.id,
+  const buffer = Buffer.from(await file.arrayBuffer());
+  const { error: uploadError } = await supabase.storage
+    .from("pdfs")
+    .upload(storagePath, buffer, {
+      contentType: "application/pdf",
+      upsert: true,
     });
+
+  if (uploadError) {
+    await supabase
+      .from("chats")
+      .update({ status: "failed", error_message: "Storage upload failed" })
+      .eq("id", chatId);
+    return Response.json({ uploadError }, { status: 500 });
   }
 
-  return Response.json({
-    message: "File uploaded successfully",
-    chatId,
+  await supabase
+    .from("chats")
+    .update({ storage_path: storagePath })
+    .eq("id", chatId);
+
+  // const workerUrl = `${process.env.NEXT_PUBLIC_APP_URL}/api/workers/ingest`;
+  const baseUrl = (process.env.APP_URL|| "").replace(/\/$/, "");
+const workerUrl = `${baseUrl}/api/workers/ingest`;
+
+  await qstash.publishJSON({
+    url: workerUrl,
+    body: {
+      chatId,
+      userId: user.id,
+      storagePath,
+      fileName: file.name,
+    },
+    retries: 3,
   });
+
+  return Response.json(
+    { message: "Upload queued", chatId, status: "queued" },
+    { status: 202 }
+  );
 }

@@ -5,25 +5,27 @@ import ChatWindow from "@/components/ChatWindow";
 export default async function ChatPage({
   params,
 }: {
-  params: { chatId: string };
+  params: Promise<{ chatId: string }>;
 }) {
   const supabase = await getSupabaseServer();
-  const { data: { user } } = await supabase.auth.getUser();
-  const {chatId} = await params
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  const { chatId } = await params;
 
   if (!user) redirect("/");
 
-  // verify this chat belongs to this user
+  // Verify this chat belongs to this user and fetch ingestion state
   const { data: chat } = await supabase
     .from("chats")
-    .select("id, file_name")
+    .select("id, file_name, status, error_message")
     .eq("id", chatId)
     .eq("user_id", user.id)
     .single();
 
   if (!chat) redirect("/dashboard");
 
-  // load existing messages
+  // Load existing messages
   const { data: messages } = await supabase
     .from("messages")
     .select("role, content")
@@ -34,6 +36,8 @@ export default async function ChatPage({
     <ChatWindow
       chatId={chat.id}
       fileName={chat.file_name}
+      initialStatus={chat.status ?? "ready"}
+      initialError={chat.error_message ?? null}
       initialMessages={messages ?? []}
     />
   );

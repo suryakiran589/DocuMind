@@ -14,6 +14,7 @@
     "@langchain/textsplitters": "^1.0.2",
     "@supabase/ssr": "^0.10.0",
     "@supabase/supabase-js": "^2.101.1",
+    "@upstash/qstash": "^2.13.0",
     "@xenova/transformers": "^2.17.2",
     "ai": "^7.1.20",
     "groq-sdk": "^1.1.2",

@@ -1,21 +1,49 @@
-import { pipeline } from "@xenova/transformers";
+const GEMINI_EMBED_URL =
+  "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent";
 
-let embedder:any;
-
-async function getEmbedder() {
-  if (!embedder) {
-    embedder = await pipeline("feature-extraction", "Xenova/all-MiniLM-L6-v2");
-  }
-  return embedder;
+function normalizeVector(values: number[]): number[] {
+  const norm = Math.hypot(...values);
+  if (!norm) return values;
+  return values.map((v) => v / norm);
 }
 
-export async function embedText(text:string) {
-  const model = await getEmbedder();
+export async function embedText(
+  text: string,
+  taskType: "RETRIEVAL_DOCUMENT" | "RETRIEVAL_QUERY" = "RETRIEVAL_DOCUMENT"
+): Promise<number[]> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error("Missing GEMINI_API_KEY environment variable");
+  }
 
-  const output = await model(text, {
-    pooling: "mean",
-    normalize: true,
-  });
+  const outputDimensionality = 384; // Match your Supabase vector(384) column, or change to 768/1536 if migrated
 
-  return Array.from(output.data);
+  const res = await fetch(
+    `${GEMINI_EMBED_URL}?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "models/gemini-embedding-001",
+        content: {
+          parts: [{ text }],
+        },
+        taskType,
+        outputDimensionality,
+      }),
+    }
+  );
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Gemini embeddings failed (${res.status}): ${errText}`);
+  }
+
+  const data = await res.json();
+  const values: number[] | undefined = data?.embedding?.values;
+  if (!Array.isArray(values) || values.length === 0) {
+    throw new Error("Gemini embeddings response missing vector values");
+  }
+
+  return  normalizeVector(values);
 }

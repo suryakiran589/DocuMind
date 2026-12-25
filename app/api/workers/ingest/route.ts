@@ -5,12 +5,25 @@ import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import pdf from "pdf-parse";
 import { NextRequest } from "next/server";
 
+export const runtime = "nodejs";
+export const maxDuration = 300;
+
 type IngestPayload = {
   chatId: string;
   userId: string;
   storagePath: string;
   fileName: string;
 };
+
+type DocumentRow = {
+  content: string;
+  embedding: number[];
+  file_name: string;
+  chat_id: string;
+  user_id: string;
+};
+
+const INSERT_BATCH_SIZE = 50;
 
 const splitter = new RecursiveCharacterTextSplitter({
   chunkSize: 1000,
@@ -36,18 +49,24 @@ async function handler(req: NextRequest) {
   const supabase = getServiceSupabase();
 
   // 1. Idempotency guard: skip if already completed
-  const { data: chat } = await supabase
+  const { data: chat, error: chatError } = await supabase
     .from("chats")
     .select("status")
     .eq("id", chatId)
     .single();
 
-  if (!chat) {
-    return Response.json({ skipped: true, reason: "Chat not found" }, { status: 200 });
+  if (chatError || !chat) {
+    return Response.json(
+      { skipped: true, reason: "Chat not found" },
+      { status: 200 }
+    );
   }
 
   if (chat.status === "ready") {
-    return Response.json({ skipped: true, reason: "Already ready" }, { status: 200 });
+    return Response.json(
+      { skipped: true, reason: "Already ready" },
+      { status: 200 }
+    );
   }
 
   await supabase
@@ -83,19 +102,34 @@ async function handler(req: NextRequest) {
 
     const chunks = await splitter.splitText(text);
 
-    // 3. Safe retry: clear any partial chunks before inserting fresh ones
-    await supabase.from("documents").delete().eq("chat_id", chatId);
+    // Clear any partial chunks before inserting fresh ones
+    const { error: delError } = await supabase
+      .from("documents")
+      .delete()
+      .eq("chat_id", chatId);
+
+    if (delError) {
+      throw new Error(`Failed to clear previous chunks: ${delError.message}`);
+    }
+
+    const rows: DocumentRow[] = [];
 
     for (const chunk of chunks) {
-      const vector = await embedText(chunk);
-
-      const { error: insertError } = await supabase.from("documents").insert({
+      const vector = await embedText(chunk, "RETRIEVAL_DOCUMENT");
+      rows.push({
         content: chunk,
         embedding: vector,
         file_name: fileName,
         chat_id: chatId,
         user_id: userId,
       });
+    }
+
+    for (let i = 0; i < rows.length; i += INSERT_BATCH_SIZE) {
+      const batch = rows.slice(i, i + INSERT_BATCH_SIZE);
+      const { error: insertError } = await supabase
+        .from("documents")
+        .insert(batch);
 
       if (insertError) {
         throw new Error(`Chunk insert failed: ${insertError.message}`);
@@ -111,7 +145,6 @@ async function handler(req: NextRequest) {
   } catch (err) {
     const message = err instanceof Error ? err.message : "Ingestion failed";
 
-    // Mark failed on last attempt or let QStash retry transient failures
     const retryCount = Number(req.headers.get("upstash-retried") || "0");
     if (retryCount >= 3) {
       await supabase

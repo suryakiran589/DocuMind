@@ -1,30 +1,30 @@
-import { embedText } from "@/utils/embedding";
-import Groq from "groq-sdk";
 import { NextRequest } from "next/server";
-import { ChatRequest, MatchDocument } from "@/types/types";
+import { groq } from "@ai-sdk/groq";
+import {
+  streamText,
+  createUIMessageStreamResponse,
+  toUIMessageStream,
+  type UIMessage,
+} from "ai";
 import { getSupabaseServer } from "@/utils/supabaseServer";
-import { console } from "inspector";
-
-const groq = new Groq({
-  apiKey: process.env.GROQ_API_KEY,
-});
+import { embedText } from "@/utils/embedding";
+import { MatchDocument } from "@/types/types";
 
 export async function POST(req: NextRequest) {
   const supabase = await getSupabaseServer();
-
 
   const {
     data: { user },
   } = await supabase.auth.getUser();
 
-
   if (!user) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { question, chatId }: ChatRequest = await req.json();
+  const { messages, chatId }: { messages: UIMessage[]; chatId: string } =
+    await req.json();
 
-  // 🔒 Ensure chat belongs to user
+  // Ensure chat belongs to the authenticated user
   const { data: chat } = await supabase
     .from("chats")
     .select("id")
@@ -36,74 +36,89 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: "Forbidden" }, { status: 403 });
   }
 
+  const lastMessage = messages.at(-1);
+const question =
+  lastMessage?.parts.find((p) => p.type === "text")?.text?.trim() ?? "";
+
+  if (!question.trim()) {
+    return Response.json({ error: "Empty question" }, { status: 400 });
+  }
 
   await supabase.from("messages").insert({
     chat_id: chatId,
     role: "user",
     content: question,
-    user_id:user.id
+    user_id: user.id,
   });
 
   const queryVector = await embedText(question);
-  console.log(queryVector)
-  console.log(chatId)
 
-  const response = await supabase.rpc("match_documents", {
-    query_embedding: queryVector,
-    match_count: 3,
-    chat_id_input: chatId,
-  });
+  // const { data } = await supabase.rpc("match_documents", {
+  //   query_embedding: queryVector,
+  //   match_count: 3,
+  //   chat_id_input: chatId,
+  // });
 
-  const { data }: { data: MatchDocument[] | null } = response;
-  console.log(data)
+  const { data, error } = await supabase.rpc("hybrid_search", {
+  query_text: question,
+  query_embedding: queryVector,
+  match_count: 3,
+  chat_id_input: chatId,
+});
 
-  if (!data || data.length === 0) {
+if (error) {
+  console.error("hybrid_search error:", error);
+}
+
+  const matches = (data as MatchDocument[] | null) ?? [];
+//   console.log("[hybrid_search]", {
+//   chatId,
+//   userId: user.id,
+//   count: matches.length,
+//   chunks: matches.map((m) => ({
+//     id: m.id,
+//     file_name: m.file_name,
+//     preview: (m.content ?? "").slice(0, 120).replace(/\s+/g, " "),
+//   })),
+// });
+
+  if (matches.length === 0) {
+    const fallback = "No relevant information found in the document.";
     await supabase.from("messages").insert({
-    chat_id: chatId,
-    role: "assistant",
-    content: "No relevant information found in the document.",
-    user_id:user.id
-  });
-    return Response.json({
-      reply: "No relevant information found in the document.",
+      chat_id: chatId,
+      role: "assistant",
+      content: fallback,
+      user_id: user.id,
+    });
+    return new Response(fallback, {
+      status: 200,
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
     });
   }
 
-  const context = data
-    .map((d) => d.content)
-    .join("\n\n")
+  const context = matches.map((d) => d.content).join("\n\n");
 
-  const completion = await groq.chat.completions.create({
-    model: "llama-3.3-70b-versatile",
-    messages: [
-      {
-        role: "system",
-        content: `
+  const result = streamText({
+    model: groq("openai/gpt-oss-120b"),
+    abortSignal: req.signal,
+    system: `
 You are a helpful assistant.
 Answer ONLY from the provided context.
 If the answer is not in the context, say "I don't know".
 `,
-      },
-      {
-        role: "user",
-        content: `Context: ${context}\n\nQuestion: ${question}`,
-      },
-    ],
+    prompt: `Context: ${context}\n\nQuestion: ${question}`,
     temperature: 0.5,
+    onFinish: async ({ text }) => {
+      await supabase.from("messages").insert({
+        chat_id: chatId,
+        role: "assistant",
+        content: text || "I don't know",
+        user_id: user.id,
+      });
+    },
   });
 
-  const answer: string =
-    completion.choices[0].message.content ?? "I don't know";
-
-
-  await supabase.from("messages").insert({
-    chat_id: chatId,
-    role: "assistant",
-    content: answer,
-    user_id:user.id
-  });
-
-  return Response.json({
-    reply: answer,
+  return createUIMessageStreamResponse({
+    stream: toUIMessageStream({ stream: result.stream }),
   });
 }

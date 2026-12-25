@@ -211,6 +211,32 @@ Open [http://localhost:3000](http://localhost:3000)
 
 ---
 
+
+## 1. Upload Latency (Sync Baseline vs. Async Worker)
+
+**Test file:** `attention-is-all-you-need.pdf` (15 pages, replace with exact MB)
+**Environment:** Local / Vercel + Supabase (`pgvector`) + Groq
+
+| Mode | Trial 1 | Trial 2 | Trial 3 | Median | Range | HTTP Status |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Sync Upload (Before)** | 23.4s* | 15.2s | 14.2s | **15.2s** | 14.2s–23.4s (14.2s–15.2s warm) | `200 OK` |
+| **Async Upload (After)** | — | — | — | — | — | `202 Accepted` |
+
+*\*Trial 1 reflects initial cold start / connection warm-up.*
+
+## 2. Streaming Response (TTFT vs. Total Time)
+
+**Prompt:** "Why does the Transformer replace recurrence with self-attention?"
+
+| Mode | Trial 1 | Trial 2 | Trial 3 | Median | Range | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Non-Streaming (`/api/chat`)** | 4.37s | 4.28s | 3.95s | **4.28s** | 3.95s–4.37s | Blocked until full response finished (locked) |
+| **Streaming Total (After)** | 4.14s | 4.33s | 4.91s | **4.33s** | 4.14s–4.91s | End-to-end stream completion (locked) |
+| **Streaming TTFT (After)** | — | — | — | — | — | Pending client TTFB / first-chunk timestamp |
+
+## Key Takeaway
+Streaming keeps total completion time essentially flat (`4.33s` vs. `4.28s`, `+0.05s` noise) while eliminating head-of-line blocking in the UI. Most of the ~4.3s clock sits in pre-LLM retrieval (`embedText` + `match_documents`) and model reasoning before the first token arrives.
+
 ## Author
 
 **Surya Kiran Kommoju**

@@ -65,9 +65,13 @@ export async function POST(req: NextRequest) {
     .update({ storage_path: storagePath })
     .eq("id", chatId);
 
-  // const workerUrl = `${process.env.NEXT_PUBLIC_APP_URL}/api/workers/ingest`;
-  const baseUrl = (process.env.APP_URL|| "").replace(/\/$/, "");
+ const rawUrl =
+  process.env.APP_URL ||
+  (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "http://localhost:3000");
+
+const baseUrl = rawUrl.trim().replace(/^["']|["']$/g, "").replace(/\/$/, "");
 const workerUrl = `${baseUrl}/api/workers/ingest`;
+
 
   await qstash.publishJSON({
     url: workerUrl,

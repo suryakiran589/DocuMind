@@ -16,11 +16,30 @@ export default function Sidebar({ chats }: { chats: Chat[] }) {
   const router = useRouter();
   const params = useParams();
   const activeChatId = params?.chatId as string;
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const handleLogout = async () => {
     await supabase.auth.signOut();
     router.push("/");
   };
+
+  async function handleDeleteChat(chatId: string) {
+  setDeletingId(chatId);
+  try {
+    const res = await fetch(`/api/chat/${chatId}`, { method: "DELETE" });
+    if (!res.ok) {
+      console.error("Failed to delete chat");
+      return;
+    }
+
+    if (activeChatId === chatId) {
+      router.replace("/dashboard"); // adjust if your empty state route differs
+    }
+    router.refresh();
+  } finally {
+    setDeletingId(null);
+  }
+}
 
   return (
   <>
@@ -48,7 +67,7 @@ export default function Sidebar({ chats }: { chats: Chat[] }) {
       {/* New PDF button */}
       <button
         onClick={() => setShowUpload(true)}
-        className="w-full flex items-center justify-center gap-2 py-2.5 bg-black text-white text-sm rounded-lg hover:bg-gray-800 transition-colors"
+        className="w-full cursor-pointer flex items-center justify-center gap-2 py-2.5 bg-black text-white text-sm rounded-lg hover:bg-gray-800 transition-colors"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
           <path d="M12 5v14M5 12h14" stroke="white" strokeWidth="2" strokeLinecap="round"/>
@@ -67,22 +86,48 @@ export default function Sidebar({ chats }: { chats: Chat[] }) {
           </p>
         )}
         {chats.map((chat) => (
-          <button
-            key={chat.id}
-            onClick={() => router.push(`/dashboard/chat/${chat.id}`)}
-            className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-left transition-colors group
-              ${activeChatId === chat.id
-                ? "bg-white shadow-sm border border-gray-100 text-gray-900"
-                : "text-gray-600 hover:bg-white hover:text-gray-900"
-              }`}
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" className="flex-shrink-0">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-              <path d="M14 2v6h6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-            </svg>
-            <span className="text-xs truncate">{chat.file_name}</span>
-          </button>
-        ))}
+  <div
+    key={chat.id}
+    role="button"
+    tabIndex={0}
+    onClick={() => router.push(`/dashboard/chat/${chat.id}`)}
+    onKeyDown={(e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        router.push(`/dashboard/chat/${chat.id}`);
+      }
+    }}
+    className={`w-full cursor-pointer flex items-center justify-between gap-1 pl-3 pr-1.5 py-2.5 rounded-lg text-left transition-colors group
+      ${activeChatId === chat.id
+        ? "bg-white shadow-sm border border-gray-100 text-gray-900"
+        : "text-gray-600 hover:bg-white hover:text-gray-900"
+      }`}
+  >
+    <div className="flex items-center gap-2.5 min-w-0">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" className="flex-shrink-0">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+        <path d="M14 2v6h6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+      </svg>
+      <span className="text-xs truncate">{chat.file_name}</span>
+    </div>
+
+    <button
+      type="button"
+      aria-label={`Delete ${chat.file_name}`}
+      disabled={deletingId === chat.id}
+      onClick={(e) => {
+        e.stopPropagation();
+        handleDeleteChat(chat.id);
+      }}
+      className="p-1.5 rounded-md text-gray-400 hover:text-red-600 hover:bg-red-50 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer disabled:opacity-50 flex-shrink-0"
+    >
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none">
+        <path d="M3 6h18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+      </svg>
+    </button>
+  </div>
+))}
       </div>
 
     </div>

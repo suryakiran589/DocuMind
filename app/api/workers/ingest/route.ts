@@ -75,6 +75,8 @@ async function handler(req: NextRequest) {
     .eq("id", chatId);
 
   try {
+    console.time("total");
+    console.time("download");
     // Download PDF from Supabase Storage
     const { data: fileData, error: dlError } = await supabase.storage
       .from("pdfs")
@@ -83,6 +85,8 @@ async function handler(req: NextRequest) {
     if (dlError || !fileData) {
       throw new Error(`Storage download failed: ${dlError?.message}`);
     }
+  console.timeEnd("download");
+  console.time("parse");
 
     const buffer = Buffer.from(await fileData.arrayBuffer());
     const parsed = await pdf(buffer);
@@ -99,8 +103,10 @@ async function handler(req: NextRequest) {
         .eq("id", chatId);
       return Response.json({ ok: false, reason: "Empty PDF" }, { status: 200 });
     }
-
+    
     const chunks = await splitter.splitText(text);
+    console.timeEnd("parse");
+console.log("chunks:", chunks.length);
 
     // Clear any partial chunks before inserting fresh ones
     const { error: delError } = await supabase
@@ -113,7 +119,7 @@ async function handler(req: NextRequest) {
     }
 
     const rows: DocumentRow[] = [];
-
+console.time("embed");
     for (const chunk of chunks) {
       const vector = await embedText(chunk, "RETRIEVAL_DOCUMENT");
       rows.push({
@@ -124,7 +130,8 @@ async function handler(req: NextRequest) {
         user_id: userId,
       });
     }
-
+console.timeEnd("embed");
+console.time("save");
     for (let i = 0; i < rows.length; i += INSERT_BATCH_SIZE) {
       const batch = rows.slice(i, i + INSERT_BATCH_SIZE);
       const { error: insertError } = await supabase
@@ -135,12 +142,13 @@ async function handler(req: NextRequest) {
         throw new Error(`Chunk insert failed: ${insertError.message}`);
       }
     }
+    console.timeEnd("save");
 
     await supabase
       .from("chats")
       .update({ status: "ready", error_message: null })
       .eq("id", chatId);
-
+    console.timeEnd("total");
     return Response.json({ ok: true, chunks: chunks.length });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Ingestion failed";

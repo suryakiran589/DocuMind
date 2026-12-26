@@ -47,3 +47,30 @@ export async function embedText(
 
   return  normalizeVector(values);
 }
+export async function embedBatch(texts: string[]): Promise<number[][]> {
+  const res = await fetch(
+    GEMINI_EMBED_URL.replace(":embedContent", ":batchEmbedContents") +
+      `?key=${encodeURIComponent(process.env.GEMINI_API_KEY!)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        requests: texts.map((text) => ({
+          model: "models/gemini-embedding-001",
+          content: { parts: [{ text }] },
+          taskType: "RETRIEVAL_DOCUMENT",
+          outputDimensionality: 384,
+        })),
+      }),
+    }
+  );
+
+  if (!res.ok) {
+    throw new Error(`Gemini batch failed (${res.status}): ${await res.text()}`);
+  }
+
+  const data = await res.json();
+  return data.embeddings.map((e: { values: number[] }) =>
+    normalizeVector(e.values)
+  );
+}

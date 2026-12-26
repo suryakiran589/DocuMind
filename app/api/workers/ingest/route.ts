@@ -1,4 +1,4 @@
-import { embedText } from "@/utils/embedding";
+import { embedBatch } from "@/utils/embedding";
 import { createClient } from "@supabase/supabase-js";
 import { verifySignatureAppRouter } from "@upstash/qstash/nextjs";
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
@@ -120,16 +120,19 @@ console.log("chunks:", chunks.length);
 
     const rows: DocumentRow[] = [];
 console.time("embed");
-    for (const chunk of chunks) {
-      const vector = await embedText(chunk, "RETRIEVAL_DOCUMENT");
-      rows.push({
-        content: chunk,
-        embedding: vector,
-        file_name: fileName,
-        chat_id: chatId,
-        user_id: userId,
-      });
-    }
+    for (let i = 0; i < chunks.length; i += 20) {
+  const batch = chunks.slice(i, i + 20);
+  const vectors = await embedBatch(batch);
+  batch.forEach((content, j) => {
+    rows.push({
+      content,
+      embedding: vectors[j],
+      file_name: fileName,
+      chat_id: chatId,
+      user_id: userId,
+    });
+  });
+}
 console.timeEnd("embed");
 console.time("save");
     for (let i = 0; i < rows.length; i += INSERT_BATCH_SIZE) {

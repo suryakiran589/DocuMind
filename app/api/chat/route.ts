@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { groq } from "@ai-sdk/groq";
 import {
   streamText,
+  createUIMessageStream,
   createUIMessageStreamResponse,
   toUIMessageStream,
   type UIMessage,
@@ -10,6 +11,7 @@ import { getSupabaseServer } from "@/utils/supabaseServer";
 import { embedText } from "@/utils/embedding";
 import { MatchDocument } from "@/types/types";
 
+let temp :boolean = true;
 export async function POST(req: NextRequest) {
   const supabase = await getSupabaseServer();
 
@@ -51,7 +53,7 @@ const question =
     user_id: user.id,
   });
 
-  const queryVector = await embedText(question);
+  const queryVector = await embedText(question,"RETRIEVAL_QUERY");
 
   // const { data } = await supabase.rpc("match_documents", {
   //   query_embedding: queryVector,
@@ -90,10 +92,15 @@ if (error) {
       content: fallback,
       user_id: user.id,
     });
-    return new Response(fallback, {
-      status: 200,
-      headers: { "Content-Type": "text/plain; charset=utf-8" },
-    });
+    return createUIMessageStreamResponse({
+  stream: createUIMessageStream({
+    execute: ({ writer }) => {
+      writer.write({ type: "text-start", id: "fallback" });
+      writer.write({ type: "text-delta", id: "fallback", delta: fallback });
+      writer.write({ type: "text-end", id: "fallback" });
+    },
+  }),
+});
   }
 
   const context = matches.map((d) => d.content).join("\n\n");
